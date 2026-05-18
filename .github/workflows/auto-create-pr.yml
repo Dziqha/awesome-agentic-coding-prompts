@@ -1,0 +1,255 @@
+name: Auto Create PR from Issue
+
+on:
+  issues:
+    types: [opened, labeled]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  create-pr-from-issue:
+    # Only run if issue has 'prompt-submission' label
+    if: contains(github.event.issue.labels.*.name, 'prompt-submission')
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      
+      - name: Extract issue information
+        id: extract
+        run: |
+          # Extract issue number and title
+          ISSUE_NUMBER="${{ github.event.issue.number }}"
+          ISSUE_TITLE="${{ github.event.issue.title }}"
+          ISSUE_AUTHOR="${{ github.event.issue.user.login }}"
+          
+          # Clean title for branch name (remove special chars, lowercase, replace spaces with hyphens)
+          BRANCH_NAME="prompt-submission/${ISSUE_AUTHOR}/issue-${ISSUE_NUMBER}"
+          
+          echo "issue_number=${ISSUE_NUMBER}" >> $GITHUB_OUTPUT
+          echo "issue_title=${ISSUE_TITLE}" >> $GITHUB_OUTPUT
+          echo "issue_author=${ISSUE_AUTHOR}" >> $GITHUB_OUTPUT
+          echo "branch_name=${BRANCH_NAME}" >> $GITHUB_OUTPUT
+          
+          # Extract prompt content from issue body
+          ISSUE_BODY=$(cat <<'EOF'
+          ${{ github.event.issue.body }}
+          EOF
+          )
+          
+          # Save issue body to file for processing
+          echo "$ISSUE_BODY" > issue_body.txt
+      
+      - name: Parse issue body
+        id: parse
+        run: |
+          # Extract prompt title
+          PROMPT_TITLE=$(grep -A 1 "Prompt Title:" issue_body.txt | tail -n 1 | sed 's/^[[:space:]]*//' || echo "untitled-prompt")
+          
+          # Extract category
+          CATEGORY=$(grep -A 1 "Category:" issue_body.txt | tail -n 1 | sed 's/^[[:space:]]*//' || echo "uncategorized")
+          
+          # Extract technology stack
+          TECH_STACK=$(grep -A 1 "Technology Stack:" issue_body.txt | tail -n 1 | sed 's/^[[:space:]]*//' || echo "")
+          
+          # Extract prompt content (between ```markdown and ```)
+          sed -n '/```markdown/,/```/p' issue_body.txt | sed '1d;$d' > prompt_content.md
+          
+          # Create filename from title (lowercase, replace spaces with hyphens)
+          FILENAME=$(echo "$PROMPT_TITLE" | tr '[:upper:]' '[:lower:]' | tr ' ' '-' | sed 's/[^a-z0-9-]//g')
+          
+          # Map category to folder
+          case "$CATEGORY" in
+            *"architecture"*|*"Architecture"*)
+              FOLDER="01-architecture-design"
+              ;;
+            *"backend"*|*"Backend"*)
+              FOLDER="02-backend-engineering"
+              ;;
+            *"frontend"*|*"Frontend"*|*"ui"*|*"UI"*)
+              FOLDER="03-frontend-ui-ux"
+              ;;
+            *"mobile"*|*"Mobile"*)
+              FOLDER="04-mobile-development"
+              ;;
+            *"devops"*|*"DevOps"*|*"cloud"*|*"Cloud"*)
+              FOLDER="05-devops-sre-cloud"
+              ;;
+            *"database"*|*"Database"*|*"data"*|*"Data"*)
+              FOLDER="06-database-data-eng"
+              ;;
+            *"security"*|*"Security"*|*"crypto"*|*"Crypto"*)
+              FOLDER="07-security-cryptography"
+              ;;
+            *"ai"*|*"AI"*|*"ml"*|*"ML"*|*"machine"*|*"Machine"*)
+              FOLDER="08-ai-machine-learning"
+              ;;
+            *"bot"*|*"Bot"*|*"automation"*|*"Automation"*)
+              FOLDER="09-bot-and-automation"
+              ;;
+            *)
+              FOLDER="uncategorized"
+              ;;
+          esac
+          
+          echo "prompt_title=${PROMPT_TITLE}" >> $GITHUB_OUTPUT
+          echo "category=${CATEGORY}" >> $GITHUB_OUTPUT
+          echo "tech_stack=${TECH_STACK}" >> $GITHUB_OUTPUT
+          echo "filename=${FILENAME}" >> $GITHUB_OUTPUT
+          echo "folder=${FOLDER}" >> $GITHUB_OUTPUT
+      
+      - name: Create new branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          
+          # Create and checkout new branch
+          git checkout -b "${{ steps.extract.outputs.branch_name }}"
+      
+      - name: Create prompt file
+        run: |
+          # Create folder if it doesn't exist
+          mkdir -p "prompts/${{ steps.parse.outputs.folder }}"
+          
+          # Create prompt file
+          FILEPATH="prompts/${{ steps.parse.outputs.folder }}/${{ steps.parse.outputs.filename }}.md"
+          
+          # Check if prompt content exists
+          if [ -s prompt_content.md ]; then
+            cp prompt_content.md "$FILEPATH"
+          else
+            # Create placeholder if no content
+            cat > "$FILEPATH" <<EOF
+          # ${{ steps.parse.outputs.prompt_title }}
+          
+          ## Objective
+          
+          [To be filled by contributor]
+          
+          ---
+          
+          ## Technology Stack
+          
+          ${{ steps.parse.outputs.tech_stack }}
+          
+          ---
+          
+          ## Implementation
+          
+          [Prompt content to be added]
+          
+          ---
+          
+          **Submitted by**: @${{ steps.extract.outputs.issue_author }}
+          **Issue**: #${{ steps.extract.outputs.issue_number }}
+          EOF
+          fi
+          
+          echo "filepath=${FILEPATH}" >> $GITHUB_ENV
+      
+      - name: Commit changes
+        run: |
+          git add .
+          git commit -m "Add prompt: ${{ steps.parse.outputs.prompt_title }} (#${{ steps.extract.outputs.issue_number }})"
+      
+      - name: Push branch
+        run: |
+          git push origin "${{ steps.extract.outputs.branch_name }}"
+      
+      - name: Create Pull Request
+        uses: peter-evans/create-pull-request@v6
+        id: create_pr
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: ${{ steps.extract.outputs.branch_name }}
+          title: "New Prompt: ${{ steps.parse.outputs.prompt_title }}"
+          body: |
+            ## Prompt Submission
+            
+            **Submitted by**: @${{ steps.extract.outputs.issue_author }}
+            **Related Issue**: Closes #${{ steps.extract.outputs.issue_number }}
+            
+            ### Prompt Details
+            
+            - **Title**: ${{ steps.parse.outputs.prompt_title }}
+            - **Category**: ${{ steps.parse.outputs.category }}
+            - **Technology Stack**: ${{ steps.parse.outputs.tech_stack }}
+            - **File Path**: `${{ env.filepath }}`
+            
+            ---
+            
+            ### Review Checklist
+            
+            - [ ] Prompt is specific to a technology stack or use case
+            - [ ] Includes clear objectives and success criteria
+            - [ ] Specifies mandatory requirements and constraints
+            - [ ] Enforces industry best practices and security standards
+            - [ ] Provides code examples or templates where applicable
+            - [ ] Includes testing requirements
+            - [ ] Has been tested with at least one AI agent
+            - [ ] Produces functional, production-ready code
+            - [ ] Documentation is clear and well-structured
+            - [ ] No spelling or grammatical errors
+            
+            ---
+            
+            ### Instructions for Reviewer
+            
+            1. Review the prompt content for technical accuracy
+            2. Verify the prompt follows repository standards
+            3. Test the prompt with an AI agent if possible
+            4. Check for any security or best practice violations
+            5. Approve and merge if all criteria are met
+            
+            **Note**: This PR was automatically created from issue #${{ steps.extract.outputs.issue_number }}
+          labels: |
+            prompt-submission
+            needs-review
+          assignees: |
+            ${{ github.repository_owner }}
+          draft: false
+      
+      - name: Comment on issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            github.rest.issues.createComment({
+              issue_number: ${{ steps.extract.outputs.issue_number }},
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: `✅ **Automatic PR Created**
+              
+              Thank you for your submission, @${{ steps.extract.outputs.issue_author }}!
+              
+              A pull request has been automatically created for your prompt submission:
+              - **PR**: #${{ steps.create_pr.outputs.pull-request-number }}
+              - **Branch**: \`${{ steps.extract.outputs.branch_name }}\`
+              - **File**: \`${{ env.filepath }}\`
+              
+              The repository maintainers will review your submission shortly.
+              
+              ### Next Steps
+              
+              1. Wait for maintainer review
+              2. Address any feedback if requested
+              3. Once approved, your prompt will be merged to main
+              
+              Thank you for contributing to awesome-agentic-coding-prompts! 🚀`
+            })
+      
+      - name: Add labels to issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            github.rest.issues.addLabels({
+              issue_number: ${{ steps.extract.outputs.issue_number }},
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              labels: ['pr-created', 'pending-review']
+            })

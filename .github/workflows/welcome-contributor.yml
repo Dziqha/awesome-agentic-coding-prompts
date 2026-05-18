@@ -1,0 +1,125 @@
+name: Welcome New Contributors
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  welcome-contributor:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Check if first-time contributor
+        uses: actions/github-script@v7
+        id: check
+        with:
+          script: |
+            const author = context.payload.sender.login;
+            
+            // Check if this is their first contribution
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              creator: author,
+              state: 'all'
+            });
+            
+            const { data: prs } = await github.rest.pulls.list({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'all'
+            });
+            
+            const authorPRs = prs.filter(pr => pr.user.login === author);
+            
+            const isFirstTime = (issues.length + authorPRs.length) <= 1;
+            
+            return isFirstTime;
+      
+      - name: Welcome first-time issue creator
+        if: github.event_name == 'issues' && steps.check.outputs.result == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const author = context.payload.issue.user.login;
+            
+            const message = `👋 **Welcome to awesome-agentic-coding-prompts, @${author}!**
+            
+            Thank you for submitting your first prompt! We're excited to have you contribute to this project.
+            
+            ### What happens next?
+            
+            1. **Automatic PR Creation**: If you've labeled this issue as \`prompt-submission\`, a pull request will be automatically created for you
+            2. **Review Process**: Repository maintainers will review your submission
+            3. **Feedback**: You may receive feedback or requests for changes
+            4. **Merge**: Once approved, your prompt will be merged and available to the community!
+            
+            ### Tips for a successful submission
+            
+            - ✅ Make sure your prompt is specific to a technology stack or use case
+            - ✅ Include clear objectives and success criteria
+            - ✅ Provide code examples or templates
+            - ✅ Test your prompt with an AI agent before submitting
+            - ✅ Follow our [Contributing Guidelines](https://github.com/${context.repo.owner}/${context.repo.repo}/blob/main/CONTRIBUTING.md)
+            
+            ### Need help?
+            
+            - Check out our [documentation](https://github.com/${context.repo.owner}/${context.repo.repo}#readme)
+            - Review existing prompts for examples
+            - Ask questions in the comments below
+            
+            Thank you for contributing to the community! 🚀`;
+            
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.issue.number,
+              body: message
+            });
+      
+      - name: Welcome first-time PR creator
+        if: github.event_name == 'pull_request_target' && steps.check.outputs.result == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const author = context.payload.pull_request.user.login;
+            
+            const message = `👋 **Welcome to awesome-agentic-coding-prompts, @${author}!**
+            
+            Thank you for your first pull request! We appreciate your contribution.
+            
+            ### Review Process
+            
+            1. **Automated Validation**: Your PR will be automatically validated for structure and quality
+            2. **Maintainer Review**: Repository maintainers will review your submission
+            3. **Feedback**: You may receive feedback or requests for changes
+            4. **Approval**: Once approved by the repository owner, your PR will be merged
+            
+            ### While you wait
+            
+            - ✅ Ensure all automated checks pass
+            - ✅ Review the feedback from validation bot
+            - ✅ Make any necessary changes based on feedback
+            - ✅ Be patient - reviews may take a few days
+            
+            ### Community Guidelines
+            
+            - Be respectful and professional in all interactions
+            - Respond to feedback constructively
+            - Help others by reviewing their submissions
+            - Share your prompts with the community
+            
+            Thank you for making awesome-agentic-coding-prompts better! 🎉`;
+            
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number,
+              body: message
+            });

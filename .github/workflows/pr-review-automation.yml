@@ -1,0 +1,187 @@
+name: PR Review Automation
+
+on:
+  pull_request_review:
+    types: [submitted]
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  auto-label:
+    runs-on: ubuntu-latest
+    if: contains(github.event.pull_request.labels.*.name, 'prompt-submission')
+    
+    steps:
+      - name: Add review labels
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data: reviews } = await github.rest.pulls.listReviews({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.payload.pull_request.number
+            });
+            
+            const approvals = reviews.filter(r => r.state === 'APPROVED');
+            const changesRequested = reviews.filter(r => r.state === 'CHANGES_REQUESTED');
+            
+            // Remove old labels
+            const labelsToRemove = ['needs-review', 'changes-requested', 'approved'];
+            for (const label of labelsToRemove) {
+              try {
+                await github.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: context.payload.pull_request.number,
+                  name: label
+                });
+              } catch (error) {
+                // Label might not exist, ignore
+              }
+            }
+            
+            // Add appropriate label
+            if (changesRequested.length > 0) {
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.payload.pull_request.number,
+                labels: ['changes-requested']
+              });
+            } else if (approvals.length > 0) {
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.payload.pull_request.number,
+                labels: ['approved', 'ready-to-merge']
+              });
+            } else {
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.payload.pull_request.number,
+                labels: ['needs-review']
+              });
+            }
+  
+  notify-contributor:
+    runs-on: ubuntu-latest
+    if: github.event.review.state == 'CHANGES_REQUESTED' || github.event.review.state == 'APPROVED'
+    
+    steps:
+      - name: Comment on PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const state = '${{ github.event.review.state }}';
+            const reviewer = '${{ github.event.review.user.login }}';
+            
+            let message = '';
+            
+            if (state === 'APPROVED') {
+              message = `✅ **Review Approved**
+              
+              @${reviewer} has approved this prompt submission!
+              
+              The maintainers will merge this PR shortly. Thank you for your contribution! 🎉`;
+            } else if (state === 'CHANGES_REQUESTED') {
+              message = `📝 **Changes Requested**
+              
+              @${reviewer} has requested changes to this prompt submission.
+              
+              Please review the feedback and update your submission accordingly.
+              
+              Once you've made the changes, the PR will be reviewed again.`;
+            }
+            
+            if (message) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.payload.pull_request.number,
+                body: message
+              });
+            }
+  
+  auto-merge-approved:
+    runs-on: ubuntu-latest
+    if: |
+      github.event.review.state == 'APPROVED' &&
+      github.event.review.user.login == github.repository_owner
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      
+      - name: Auto-merge PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            // Check if PR is approved by owner
+            const { data: reviews } = await github.rest.pulls.listReviews({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.payload.pull_request.number
+            });
+            
+            const ownerApproval = reviews.find(
+              r => r.user.login === context.repo.owner && r.state === 'APPROVED'
+            );
+            
+            if (ownerApproval) {
+              // Merge the PR
+              await github.rest.pulls.merge({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: context.payload.pull_request.number,
+                merge_method: 'squash',
+                commit_title: `Merge prompt submission: ${context.payload.pull_request.title}`,
+                commit_message: `Submitted by @${context.payload.pull_request.user.login}\n\nCloses #${context.payload.pull_request.number}`
+              });
+              
+              // Comment on PR
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.payload.pull_request.number,
+                body: `🎉 **Merged!**
+                
+                This prompt has been successfully merged to main.
+                
+                Thank you @${context.payload.pull_request.user.login} for your contribution to awesome-agentic-coding-prompts!
+                
+                Your prompt is now live and available for the community to use. 🚀`
+              });
+              
+              // Close related issue if exists
+              const issueMatch = context.payload.pull_request.body.match(/Closes #(\d+)/);
+              if (issueMatch) {
+                const issueNumber = parseInt(issueMatch[1]);
+                
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issueNumber,
+                  body: `✅ **Prompt Merged**
+                  
+                  Your prompt submission has been reviewed and merged!
+                  
+                  Thank you for contributing to awesome-agentic-coding-prompts. Your prompt is now available for the community to use.
+                  
+                  Feel free to submit more prompts in the future! 🎉`
+                });
+                
+                await github.rest.issues.update({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issueNumber,
+                  state: 'closed',
+                  labels: ['merged']
+                });
+              }
+            }

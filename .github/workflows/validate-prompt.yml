@@ -1,0 +1,200 @@
+name: Validate Prompt Submission
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'prompts/**/*.md'
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  validate-prompt:
+    runs-on: ubuntu-latest
+    if: contains(github.event.pull_request.labels.*.name, 'prompt-submission')
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      
+      - name: Get changed files
+        id: changed-files
+        run: |
+          # Get list of changed markdown files in prompts directory
+          CHANGED_FILES=$(git diff --name-only origin/main...HEAD | grep '^prompts/.*\.md$' || echo "")
+          echo "files=${CHANGED_FILES}" >> $GITHUB_OUTPUT
+          echo "Changed files: ${CHANGED_FILES}"
+      
+      - name: Validate prompt structure
+        id: validate
+        run: |
+          VALIDATION_ERRORS=""
+          VALIDATION_WARNINGS=""
+          
+          # Read changed files
+          FILES="${{ steps.changed-files.outputs.files }}"
+          
+          if [ -z "$FILES" ]; then
+            echo "No prompt files changed"
+            exit 0
+          fi
+          
+          for FILE in $FILES; do
+            echo "Validating: $FILE"
+            
+            # Check if file exists
+            if [ ! -f "$FILE" ]; then
+              VALIDATION_ERRORS="${VALIDATION_ERRORS}\n- File not found: $FILE"
+              continue
+            fi
+            
+            # Check file size (should be at least 500 bytes)
+            FILE_SIZE=$(wc -c < "$FILE")
+            if [ "$FILE_SIZE" -lt 500 ]; then
+              VALIDATION_WARNINGS="${VALIDATION_WARNINGS}\n- File too small (${FILE_SIZE} bytes): $FILE"
+            fi
+            
+            # Check for required sections
+            if ! grep -q "## Objective" "$FILE"; then
+              VALIDATION_ERRORS="${VALIDATION_ERRORS}\n- Missing '## Objective' section: $FILE"
+            fi
+            
+            if ! grep -q "## Technology Stack" "$FILE" && ! grep -q "## Core Requirements" "$FILE"; then
+              VALIDATION_WARNINGS="${VALIDATION_WARNINGS}\n- Missing '## Technology Stack' or '## Core Requirements' section: $FILE"
+            fi
+            
+            if ! grep -q "## Critical Rules" "$FILE" && ! grep -q "## Expected Deliverables" "$FILE"; then
+              VALIDATION_WARNINGS="${VALIDATION_WARNINGS}\n- Missing '## Critical Rules' or '## Expected Deliverables' section: $FILE"
+            fi
+            
+            # Check for code blocks
+            CODE_BLOCKS=$(grep -c '```' "$FILE" || echo "0")
+            if [ "$CODE_BLOCKS" -lt 2 ]; then
+              VALIDATION_WARNINGS="${VALIDATION_WARNINGS}\n- No code examples found: $FILE"
+            fi
+            
+            # Check for emojis (should not be present in professional prompts)
+            if grep -qP '[\x{1F300}-\x{1F9FF}]' "$FILE"; then
+              VALIDATION_WARNINGS="${VALIDATION_WARNINGS}\n- Contains emojis (not recommended): $FILE"
+            fi
+            
+            # Check filename format (should be kebab-case)
+            FILENAME=$(basename "$FILE" .md)
+            if ! echo "$FILENAME" | grep -qE '^[a-z0-9]+(-[a-z0-9]+)*$'; then
+              VALIDATION_WARNINGS="${VALIDATION_WARNINGS}\n- Filename not in kebab-case: $FILE"
+            fi
+          done
+          
+          # Save results
+          echo "errors<<EOF" >> $GITHUB_OUTPUT
+          echo -e "$VALIDATION_ERRORS" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+          
+          echo "warnings<<EOF" >> $GITHUB_OUTPUT
+          echo -e "$VALIDATION_WARNINGS" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+          
+          # Exit with error if validation errors found
+          if [ -n "$VALIDATION_ERRORS" ]; then
+            echo "Validation failed with errors"
+            exit 1
+          fi
+      
+      - name: Comment validation results
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const errors = `${{ steps.validate.outputs.errors }}`.trim();
+            const warnings = `${{ steps.validate.outputs.warnings }}`.trim();
+            
+            let message = '## 📋 Prompt Validation Results\n\n';
+            
+            if (errors) {
+              message += '### ❌ Errors (Must Fix)\n\n';
+              message += errors + '\n\n';
+            }
+            
+            if (warnings) {
+              message += '### ⚠️ Warnings (Recommended)\n\n';
+              message += warnings + '\n\n';
+            }
+            
+            if (!errors && !warnings) {
+              message += '### ✅ All Checks Passed\n\n';
+              message += 'Your prompt submission meets all validation criteria!\n\n';
+              message += '**Next Steps:**\n';
+              message += '- Wait for maintainer review\n';
+              message += '- Address any feedback if requested\n';
+              message += '- Once approved, your prompt will be merged\n';
+            } else if (errors) {
+              message += '**Action Required:**\n';
+              message += 'Please fix the errors listed above and push your changes.\n';
+            } else {
+              message += '**Optional Improvements:**\n';
+              message += 'Consider addressing the warnings above to improve your prompt quality.\n';
+            }
+            
+            // Find existing validation comment
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number
+            });
+            
+            const botComment = comments.find(
+              c => c.user.login === 'github-actions[bot]' && c.body.includes('Prompt Validation Results')
+            );
+            
+            if (botComment) {
+              // Update existing comment
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: botComment.id,
+                body: message
+              });
+            } else {
+              // Create new comment
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.payload.pull_request.number,
+                body: message
+              });
+            }
+      
+      - name: Update PR labels
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const errors = `${{ steps.validate.outputs.errors }}`.trim();
+            
+            // Remove validation labels
+            const labelsToRemove = ['validation-passed', 'validation-failed'];
+            for (const label of labelsToRemove) {
+              try {
+                await github.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: context.payload.pull_request.number,
+                  name: label
+                });
+              } catch (error) {
+                // Label might not exist
+              }
+            }
+            
+            // Add appropriate label
+            const newLabel = errors ? 'validation-failed' : 'validation-passed';
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number,
+              labels: [newLabel]
+            });
