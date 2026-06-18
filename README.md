@@ -137,6 +137,8 @@ Intelligent bots and automation systems.
 
 - **[Clean Telegram Bot UI](prompts/bot-ui-engineering/clean-telegram-bot.md)** - Professional Telegram bot interfaces with python-telegram-bot. Zero-emoji policy, structured navigation, auto-cleanup, and loading animations.
 
+- **[X/Twitter Evidence Pipeline with Xquik](prompts/09-bot-and-automation/x-twitter-evidence-pipeline.md)** - TypeScript automation pipeline for collecting approved X/Twitter inputs, normalizing evidence records, redacting sensitive data, and producing analyst-ready reports.
+
 ---
 
 ## Usage Guidelines
